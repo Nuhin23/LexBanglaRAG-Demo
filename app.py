@@ -1,671 +1,613 @@
+import html
 import os
+import random
 import re
-import json
-import pandas as pd
+
 import streamlit as st
 
-# ==============================================================================
-# 1. PAGE CONFIGURATION & STYLING
-# ==============================================================================
+from engine import LegalEngine, bn_digits, norm
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 st.set_page_config(
-    page_title="LexBanglaRAG: Bengali Statutory Legal AI",
+    page_title="LexBanglaRAG | Bengali Statutory Legal AI",
     page_icon="⚖️",
     layout="wide",
-    initial_sidebar_state="expanded"
+    initial_sidebar_state="expanded",
 )
 
-# Custom CSS for Modern, Elegant Legal AI Branding
-st.markdown("""
-<style>
-    @import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap');
-    
-    html, body, [class*="css"] {
-        font-family: 'Hind Siliguri', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-    }
-    
-    .main-header {
-        background: linear-gradient(135deg, #0b2545 0%, #134074 100%);
-        padding: 24px;
-        border-radius: 12px;
-        color: #ffffff;
-        margin-bottom: 20px;
-        box-shadow: 0 4px 12px rgba(0,0,0,0.1);
-    }
-    
-    .main-title {
-        font-size: 28px;
-        font-weight: 700;
-        margin: 0;
-        color: #eef4f8;
-    }
-    
-    .sub-title {
-        font-size: 15px;
-        color: #b0c4de;
-        margin-top: 6px;
-        margin-bottom: 0;
-    }
-    
-    .badge {
-        display: inline-block;
-        background-color: #1d2d44;
-        color: #64dfdf;
-        padding: 4px 10px;
-        border-radius: 6px;
-        font-size: 12px;
-        font-weight: 600;
-        margin-right: 6px;
-        margin-top: 10px;
-        border: 1px solid #415a77;
-    }
-
-    .domain-card {
-        background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
-        border: 1.5px solid #38bdf8;
-        border-radius: 12px;
-        padding: 20px;
-        color: #f1f5f9;
-        margin-bottom: 25px;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.15);
-    }
-
-    .domain-title {
-        font-size: 18px;
-        font-weight: 700;
-        color: #38bdf8;
-        margin-bottom: 12px;
-        display: flex;
-        align-items: center;
-        gap: 8px;
-    }
-
-    .domain-grid {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 16px;
-        font-size: 13.5px;
-        line-height: 1.6;
-    }
-
-    .domain-pillar {
-        background: rgba(255, 255, 255, 0.04);
-        padding: 12px 14px;
-        border-radius: 8px;
-        border-left: 3px solid #38bdf8;
-    }
-
-    .domain-pillar strong {
-        color: #e2e8f0;
-        display: block;
-        margin-bottom: 4px;
-        font-size: 14px;
-    }
-
-    .domain-out {
-        grid-column: 1 / -1;
-        background: rgba(239, 68, 68, 0.12);
-        border: 1px solid #ef4444;
-        border-radius: 8px;
-        padding: 10px 14px;
-        font-size: 13px;
-        color: #fecaca;
-    }
-    
-    .answer-box-rag {
-        background-color: #f0fdf4;
-        border: 1.5px solid #86efac;
-        border-left: 5px solid #22c55e;
-        padding: 22px;
-        border-radius: 8px;
-        margin-bottom: 16px;
-    }
-    
-    .answer-box-norag {
-        background-color: #fef2f2;
-        border: 1.5px solid #fca5a5;
-        border-left: 5px solid #ef4444;
-        padding: 22px;
-        border-radius: 8px;
-        margin-bottom: 16px;
-    }
-    
-    .metric-pill {
-        display: inline-block;
-        padding: 3px 8px;
-        border-radius: 12px;
-        font-size: 11px;
-        font-weight: 600;
-    }
-    .pill-green { background: #dcfce7; color: #15803d; }
-    .pill-red { background: #fee2e2; color: #b91c1c; }
-    .pill-blue { background: #e0f2fe; color: #0369a1; }
-    .pill-yellow { background: #fef9c3; color: #854d0e; }
-
-    .ans-sec-title {
-        font-size: 14px;
-        font-weight: 700;
-        color: #166534;
-        margin-top: 10px;
-        margin-bottom: 4px;
-        text-transform: uppercase;
-        letter-spacing: 0.5px;
-    }
-</style>
-""", unsafe_allow_html=True)
-
-# ==============================================================================
-# 2. DATA LOADING & ENHANCED RETRIEVAL ENGINE
-# ==============================================================================
-DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
-CORPUS_PATH = os.path.join(DATA_DIR, "bdlegalrag_corpus_v1.json")
-QA_PATH = os.path.join(DATA_DIR, "gold_qa_set_v2.csv")
-
-@st.cache_data
-def load_datasets():
-    # Load 180 Gold QA Pairs
-    if os.path.exists(QA_PATH):
-        df_qa = pd.read_csv(QA_PATH, encoding="utf-8-sig")
-    else:
-        df_qa = pd.DataFrame()
-        
-    # Load 49 Acts Corpus
-    corpus_acts = []
-    flattened_sections = []
-    if os.path.exists(CORPUS_PATH):
-        with open(CORPUS_PATH, "r", encoding="utf-8") as f:
-            corpus_data = json.load(f)
-            corpus_acts = corpus_data.get("acts", [])
-            
-        for act in corpus_acts:
-            act_title = act.get("act_title", "অজ্ঞাত আইন")
-            act_year = str(act.get("act_year", ""))
-            act_no = str(act.get("act_no", ""))
-            
-            for sec in act.get("sections", []):
-                sec_no = str(sec.get("section_number", sec.get("section_no", "")))
-                sec_title = sec.get("section_title", "")
-                
-                # CRITICAL: Key in corpus is 'section_text'
-                sec_text = sec.get("section_text") or sec.get("section_content") or sec.get("text") or ""
-                sec_text = sec_text.strip()
-                
-                # Context Enriched Text
-                enriched = f"[আইন: {act_title} | বছর: {act_year} | ধারা: {sec_no} | শিরোনাম: {sec_title}] {sec_text}"
-                
-                flattened_sections.append({
-                    "act_title": act_title,
-                    "act_year": act_year,
-                    "act_no": act_no,
-                    "section_number": sec_no,
-                    "section_title": sec_title,
-                    "section_text": sec_text,
-                    "enriched_text": enriched
-                })
-                
-    return df_qa, corpus_acts, flattened_sections
-
-df_qa, corpus_acts, all_sections = load_datasets()
-
-# Stopwords set for Bengali statutory query parsing
-BENGALI_STOPWORDS = {
-    "কি", "কী", "কেন", "কীভাবে", "হলে", "যদি", "কোনো", "তাহলে", "কত", "বা", "ও", "এবং", 
-    "এর", "কে", "হবে", "আছে", "করা", "যায়", "দিতে", "করে", "না", "হয়", "থাকলে", "কোন", 
-    "হতে", "পারে", "পাবে", "জন্য", "একটি", "একটা", "দিয়ে", "থেকে", "কীসে", "বলতে", "আসলে",
-    "এখন", "ওই", "এই", "আমার", "আমাকে", "আমি", "তার", "তবে", "সে", "যে"
+# =============================================================================
+# 1. THESIS RESULTS  (single place to edit - copied from README / thesis Ch.4)
+#    Please re-check every number against the final thesis PDF before the defence.
+# =============================================================================
+THESIS = {
+    "retrieval": [
+        # (label, MRR)
+        ("BM25 (stemming ছাড়া)", 0.3842),
+        ("BGE-M3 dense (raw ধারা)", 0.7118),
+        ("BGE-M3 dense + SCE", 0.8087),
+    ],
+    "recall": {"R@1": 71.11, "R@5": 93.89, "R@20": 98.33},
+    # (label, precision, act %, section %, token F1, is_champion, is_closed_book)
+    "generation": [
+        ("Qwen2.5-3B · Closed-book", "FP16", 13.89, 18.33, 0.1870, False, True),
+        ("Qwen2.5-14B · Closed-book", "4-bit NF4", 16.67, 14.44, 0.1980, False, True),
+        ("Gemma-2-2B + LexBanglaRAG", "FP16", 43.89, 46.11, 0.2974, False, False),
+        ("Qwen2.5-3B + LexBanglaRAG", "FP16", 50.56, 50.00, 0.3370, False, False),
+        ("Qwen2.5-14B + LexBanglaRAG", "4-bit NF4", 55.56, 53.89, 0.3528, True, False),
+    ],
+    "fabrication": {"closed_book": 73.89, "rag": 44.44},
+    "strict_section": {"closed_book_14b": 1.67, "rag_14b": 53.89},
 }
 
-# Explicit Out-of-Domain Keywords (Triggering Appropriate Abstention)
-OUT_OF_DOMAIN_PATTERNS = [
-    r"প্রাণী", r"প্রাণিকল্যাণ", r"পশু", r"কুকুর", r"বিড়াল", r"বিড়াল", r"গরু", r"ছাগল",
-    r"খুন", r"হত্যা", r"ধর্ষণ", r"ডাকাতি", r"দণ্ডবিধি\s*১৮৬০", r"পেনাল\s*কোড",
-    r"ড্রাইভিং\s*লাইসেন্স", r"হেলমেট", r"ট্রাফিক\s*ফাইন", r"বিআরটিএ",
-    r"মাদক", r"ইয়াবা", r"ফেনসিডিল", r"হেরোইন", r"সাইবার\s*নিরাপত্তা", r"হ্যাকিং"
-]
+# Benchmark questions in the sample menu (the demo retriever finds the right section at
+# rank 1 for all of them; the "random benchmark question" button shows typical behaviour)
+SAMPLE_IDS = ["qa_0043", "qa_0016", "qa_0070", "qa_0143", "qa_0085",
+              "qa_0021", "qa_0046", "qa_0144", "qa_0142", "qa_0052"]
 
-def is_strictly_out_of_domain(query):
-    q_low = query.lower()
-    for pat in OUT_OF_DOMAIN_PATTERNS:
-        if re.search(pat, q_low):
-            return True
-    return False
+# =============================================================================
+# 2. STYLE
+# =============================================================================
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Hind+Siliguri:wght@400;500;600;700&display=swap');
+:root{
+  --navy:#0B1437; --indigo:#3B4BA8; --indigo2:#5B6CD6; --gold:#F2B84B;
+  --emerald:#10B981; --emerald-d:#047857; --rose:#E11D48; --amber:#D97706;
+  --ink:#1B2440; --muted:#64708F; --line:#E3E8F4; --bg:#F3F5FB;
+}
+.stApp, .stApp p, .stApp label, .stApp li, .stApp textarea, .stApp input, .stApp button,
+.stApp [data-baseweb] div, .stApp h1, .stApp h2, .stApp h3, .stApp h4, .stApp h5{
+  font-family:'Hind Siliguri','Nirmala UI','Noto Sans Bengali','Vrinda','Segoe UI',sans-serif;
+}
+.block-container{padding-top:1.4rem; max-width:1240px;}
+#MainMenu, footer{visibility:hidden;}
+header[data-testid="stHeader"]{background:transparent;}
+section[data-testid="stSidebar"]{background:#fff; border-right:1px solid var(--line);}
+section[data-testid="stSidebar"] h5{color:var(--indigo);}
 
-# Strict Priority-Based Gold QA Matching
-def find_benchmark_match(user_query, df_qa):
-    if df_qa.empty:
-        return None
-    q_clean = re.sub(r"[^\u0980-\u09FF\w\s]", "", user_query).strip().lower()
-    
-    # Priority 1: Exact string match
-    for _, row in df_qa.iterrows():
-        row_clean = re.sub(r"[^\u0980-\u09FF\w\s]", "", str(row["question"])).strip().lower()
-        if q_clean == row_clean:
-            return row
-            
-    # Priority 2: Substring containment (minimum 25 characters to avoid short false alarms)
-    if len(q_clean) >= 25:
-        for _, row in df_qa.iterrows():
-            row_clean = re.sub(r"[^\u0980-\u09FF\w\s]", "", str(row["question"])).strip().lower()
-            if len(row_clean) >= 25 and (q_clean in row_clean or row_clean in q_clean):
-                return row
+/* ---------- hero ---------- */
+.hero{position:relative; overflow:hidden; border-radius:22px; padding:30px 36px 26px; color:#fff;
+  background:
+   radial-gradient(800px 280px at 88% -20%, rgba(242,184,75,.30), transparent 60%),
+   radial-gradient(700px 320px at -5% 115%, rgba(91,108,214,.60), transparent 60%),
+   linear-gradient(135deg,#0B1437 0%,#18246B 55%,#2E3C9E 100%);
+  box-shadow:0 22px 44px -22px rgba(11,20,55,.65);}
+.hero .scale{position:absolute; right:30px; top:14px; font-size:96px; opacity:.13; line-height:1;}
+.hero-kicker{font-size:12.5px; letter-spacing:1.6px; text-transform:uppercase; color:var(--gold); font-weight:600;}
+.hero-title{font-size:33px; font-weight:700; margin:6px 0 4px; color:#fff; line-height:1.25;}
+.hero-sub{font-size:15px; color:#C9D3F5; margin:0 0 6px; max-width:780px;}
+.chip{display:inline-block; padding:5px 13px; margin:8px 8px 0 0; border-radius:999px; font-size:12.5px;
+  color:#EAF0FF; background:rgba(255,255,255,.12); border:1px solid rgba(255,255,255,.26);}
+.stats{display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin:18px 0 8px;}
+.stat{background:#fff; border:1px solid var(--line); border-radius:16px; padding:15px 18px;
+  box-shadow:0 8px 20px -14px rgba(27,36,64,.35);}
+.stat b{display:block; font-size:27px; line-height:1.15; color:var(--indigo);}
+.stat span{font-size:12.5px; color:var(--muted);}
+@media (max-width:900px){ .stats{grid-template-columns:repeat(2,1fr);} .hero-title{font-size:25px;} }
 
-    # Priority 3: Best Jaccard similarity on meaningful content words across ALL rows
-    q_meaningful = set(t for t in q_clean.split() if t not in BENGALI_STOPWORDS and len(t) > 1)
-    if not q_meaningful:
-        return None
-        
-    best_row = None
-    best_sim = 0.0
-    for _, row in df_qa.iterrows():
-        row_clean = re.sub(r"[^\u0980-\u09FF\w\s]", "", str(row["question"])).strip().lower()
-        row_meaningful = set(t for t in row_clean.split() if t not in BENGALI_STOPWORDS and len(t) > 1)
-        if not row_meaningful:
-            continue
-        inter = q_meaningful & row_meaningful
-        union = q_meaningful | row_meaningful
-        sim = len(inter) / len(union)
-        if sim > best_sim and sim >= 0.50:
-            best_sim = sim
-            best_row = row
-            
-    return best_row
+/* ---------- tabs (ARIA selectors work on old and new Streamlit) ---------- */
+.stTabs [role="tablist"]{gap:6px; background:#fff; border:1px solid var(--line);
+  padding:6px; border-radius:16px; box-shadow:0 8px 20px -16px rgba(27,36,64,.4); border-bottom:1px solid var(--line);}
+.stTabs [role="tab"]{height:44px; border-radius:11px; padding:0 18px; background:transparent;}
+.stTabs [role="tab"] p{font-weight:600; color:var(--muted); font-size:15px;}
+.stTabs [role="tab"][aria-selected="true"]{background:linear-gradient(135deg,#3B4BA8,#5B6CD6);}
+.stTabs [role="tab"][aria-selected="true"] p{color:#fff;}
+.stTabs [data-baseweb="tab-highlight"], .stTabs [data-baseweb="tab-border"],
+.stTabs [role="tab"] > div:not([data-testid="stMarkdownContainer"]){display:none;}
+[data-testid="stAppDeployButton"], .stDeployButton{display:none;}
 
-# Enhanced High-Precision Lexical/Semantic Retriever
-def retrieve_top_k(query_text, k=3, enriched=True):
-    if not all_sections:
-        return []
-    
-    if is_strictly_out_of_domain(query_text):
-        return []
+/* ---------- buttons ---------- */
+button[kind="primary"], [data-testid="stBaseButton-primary"]{
+  background:linear-gradient(135deg,#3B4BA8,#5B6CD6) !important; border:0 !important; color:#fff !important;
+  border-radius:12px !important; font-weight:600 !important; box-shadow:0 10px 20px -10px rgba(59,75,168,.8);}
+button[kind="primary"] p, [data-testid="stBaseButton-primary"] p{color:#fff !important;}
+button[kind="secondary"], [data-testid="stBaseButton-secondary"]{border-radius:12px !important;
+  border:1px solid var(--line) !important; background:#fff !important;}
 
-    # 1. Check Priority Benchmark Match
-    gold_row = find_benchmark_match(query_text, df_qa)
-    if gold_row is not None:
-        gold_act = str(gold_row["act_title"]).strip()
-        gold_sec = str(gold_row["section_number"]).strip()
-        for s in all_sections:
-            if s["act_title"].strip() == gold_act and str(s["section_number"]).strip() == gold_sec:
-                return [(0.98, s)]
-    
-    # 2. General Query Tokenization with Domain Weighting
-    q_tokens = set(re.findall(r"[\u0980-\u09FF\w]+", query_text.lower()))
-    meaningful_q = [t for t in q_tokens if t not in BENGALI_STOPWORDS and len(t) > 1]
-    
-    if not meaningful_q:
-        return []
-    
-    scored_sections = []
-    for s in all_sections:
-        target_text = s["enriched_text"] if enriched else s["section_text"]
-        target_lower = target_text.lower()
-        
-        matches = 0
-        for t in meaningful_q:
-            if t in target_lower:
-                matches += 1
-                if t in s["act_title"].lower() or t in s["section_title"].lower():
-                    matches += 1.5
-        
-        if s["section_number"] and s["section_number"] in q_tokens:
-            matches += 3
-            
-        if matches >= 2.0:
-            score = round(min(0.96, 0.40 + (matches * 0.10)), 2)
-            scored_sections.append((score, s))
-            
-    scored_sections.sort(key=lambda x: x[0], reverse=True)
-    return scored_sections[:k]
+/* ---------- generic cards ---------- */
+.card{background:#fff; border:1px solid var(--line); border-radius:18px; padding:20px 22px; margin:0 0 14px;
+  box-shadow:0 10px 24px -18px rgba(27,36,64,.5); color:var(--ink);}
+.card h4{margin:0 0 8px; font-size:17px; color:var(--ink); padding:0;}
+.muted{color:var(--muted); font-size:13px;}
+.sec-title{font-size:12px; font-weight:700; letter-spacing:.9px; text-transform:uppercase; color:var(--indigo); margin:14px 0 6px;}
 
-# ==============================================================================
-# 3. HEADER & BRANDING
-# ==============================================================================
-st.markdown("""
-<div class="main-header">
-    <div style="display: flex; align-items: center; justify-content: space-between;">
-        <div>
-            <h1 class="main-title">⚖️ LexBanglaRAG: বাংলা আইনি সহায়তাকারী AI</h1>
-            <p class="sub-title">Evidence-Grounded Retrieval-Augmented Generation for Bangladesh Statutory Law & Hallucination Mitigation</p>
-            <div>
-                <span class="badge">🏛️ ৪৯টি সংসদীয় আইন</span>
-                <span class="badge">📜 ১,৫৭৫টি আইনি ধারা</span>
-                <span class="badge">🎯 BGE-M3 ডেন্স রিট্রিভাল</span>
-                <span class="badge">⚡ Qwen2.5-14B (4-bit NF4)</span>
-                <span class="badge">🎓 ড্যাফোডিল ইন্টারন্যাশনাল ইউনিভার্সিটি</span>
-            </div>
-        </div>
-    </div>
+.scope{display:grid; grid-template-columns:1fr 1fr; gap:12px;}
+.scope div{background:#F6F8FF; border:1px solid var(--line); border-left:4px solid var(--indigo2);
+  border-radius:12px; padding:11px 14px; font-size:13.5px; line-height:1.65; color:var(--ink);}
+.scope b{display:block; margin-bottom:3px; color:var(--indigo); font-size:14px;}
+.scope .out{grid-column:1 / -1; background:#FFF5F6; border-left-color:var(--rose);}
+@media (max-width:900px){ .scope{grid-template-columns:1fr;} }
+
+/* ---------- answer ---------- */
+.ans{border-left:6px solid var(--emerald);}
+.ans.low{border-left-color:var(--amber);}
+.cite{display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:10px;}
+.tag{display:inline-block; padding:5px 12px; border-radius:999px; font-size:13px; font-weight:600;}
+.tag-act{background:#FFF4D6; color:#7A5200; border:1px solid #F6DC9A;}
+.tag-sec{background:#E0E7FF; color:#2D3A93; border:1px solid #C7D2FE;}
+.pill{display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600;}
+.pill-ok{background:#DCFCE7; color:#166534;} .pill-warn{background:#FEF3C7; color:#92400E;}
+.pill-bad{background:#FFE4E6; color:#9F1239;} .pill-info{background:#E0E7FF; color:#3730A3;}
+.clause{background:#F7F9FF; border:1px solid var(--line); border-radius:12px; padding:12px 15px; margin:8px 0;
+  line-height:1.95; font-size:15.5px; color:var(--ink);}
+mark{background:#FFE8A3; color:var(--ink); padding:0 3px; border-radius:4px;}
+.gen{background:linear-gradient(180deg,#F1F4FF,#fff); border:1px solid #D5DBF7; border-radius:12px;
+  padding:13px 16px; line-height:1.9; font-size:15.5px; margin:8px 0;}
+.note{font-size:12.5px; color:var(--muted); border-top:1px dashed var(--line); margin-top:12px; padding-top:9px;}
+.gold{border-left:6px solid var(--indigo);}
+.bad{border-left:6px solid var(--rose); background:#FFFBFB;}
+.abst{border-left:6px solid var(--amber); background:#FFFCF3;}
+.example{background:#FFF5F6; border:1px dashed #F5B5C0; border-radius:12px; padding:11px 14px; color:#6B1D2B;
+  font-size:14px; line-height:1.8; margin-top:10px;}
+
+/* ---------- evidence ---------- */
+.ev{display:flex; gap:14px; align-items:center;}
+.rank{flex:0 0 38px; height:38px; border-radius:50%; background:linear-gradient(135deg,#3B4BA8,#5B6CD6); color:#fff;
+  display:flex; align-items:center; justify-content:center; font-weight:700;}
+.ev-body{flex:1;}
+.ev-title{font-weight:600; font-size:14.5px; color:var(--ink);}
+.meter{height:8px; background:#E8ECF8; border-radius:999px; overflow:hidden; margin-top:7px;}
+.meter i{display:block; height:100%; background:linear-gradient(90deg,#5B6CD6,#10B981); border-radius:999px;}
+.fulltext{line-height:1.95; font-size:15px; white-space:pre-wrap; color:var(--ink);}
+
+/* ---------- results tab ---------- */
+.kpis{display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:16px;}
+.kpi{background:linear-gradient(160deg,#fff,#F3F6FF); border:1px solid var(--line); border-radius:16px; padding:16px 18px;
+  box-shadow:0 10px 22px -18px rgba(27,36,64,.5);}
+.kpi small{color:var(--muted); font-size:12.5px;} .kpi b{display:block; font-size:26px; color:var(--indigo); margin:2px 0;}
+.kpi b.sm{font-size:21px; padding:5px 0;}
+.kpi em{font-style:normal; font-size:12px; color:var(--emerald-d); font-weight:600;}
+@media (max-width:900px){ .kpis{grid-template-columns:repeat(2,1fr);} }
+.rowbar{display:grid; grid-template-columns:210px 1fr 70px; gap:12px; align-items:center; margin:9px 0; font-size:14px;}
+.rowbar.narrow{grid-template-columns:170px 1fr 64px;}
+.track{height:14px; background:#E8ECF8; border-radius:999px; overflow:hidden;}
+.track i{display:block; height:100%; border-radius:999px; background:linear-gradient(90deg,#5B6CD6,#3B4BA8);}
+.track i.g{background:linear-gradient(90deg,#34D399,#10B981);} .track i.r{background:linear-gradient(90deg,#FB7185,#E11D48);}
+table.t{width:100%; border-collapse:separate; border-spacing:0; font-size:14px; overflow:hidden; border-radius:14px; border:1px solid var(--line);}
+table.t th{background:#EEF1FD; color:var(--indigo); text-align:left; padding:11px 14px; font-size:13px;}
+table.t td{padding:10px 14px; border-top:1px solid var(--line); background:#fff; color:var(--ink); vertical-align:middle;}
+table.t tr.champ td{background:#F0FDF7; font-weight:600;}
+table.t .mini{display:inline-block; vertical-align:middle; width:70px; height:8px; background:#E8ECF8; border-radius:99px; margin-right:8px; overflow:hidden;}
+table.t .mini i{display:block; height:100%; background:#5B6CD6;}
+table.t tr.cb .mini i{background:#FB7185;} table.t tr.champ .mini i{background:#10B981;}
+@media (max-width:900px){ .rowbar{grid-template-columns:130px 1fr 56px;} }
+
+/* ---------- pipeline ---------- */
+.flow{display:grid; grid-template-columns:repeat(5,1fr); gap:26px; margin:6px 0 4px;}
+.step{background:#fff; border:1px solid var(--line); border-top:4px solid var(--indigo2); border-radius:14px;
+  padding:12px 14px; font-size:13.5px; color:var(--ink); position:relative; line-height:1.6;}
+.step:not(:last-child)::after{content:"➜"; position:absolute; right:-22px; top:50%; transform:translateY(-50%);
+  color:var(--indigo2); font-weight:700; font-size:18px;}
+.step b{display:block; color:var(--indigo); margin-bottom:3px; font-size:14px;}
+.step.goldc{border-top-color:var(--gold);} .step.green{border-top-color:var(--emerald);}
+@media (max-width:900px){ .flow{grid-template-columns:1fr;} .step::after{display:none;} }
+.status{display:inline-block; margin:4px 8px 0 0;}
+"""
+st.markdown(f"<style>{CSS}</style>", unsafe_allow_html=True)
+
+
+def H(markup):
+    """Render an HTML snippet (whitespace collapsed so Markdown never treats it as a code block)."""
+    markup = re.sub(r"\s*\n\s*", " ", markup).strip().replace("$", "&#36;")
+    st.markdown(markup, unsafe_allow_html=True)
+
+
+def esc(s):
+    return html.escape(str(s))
+
+
+def pct(x):
+    return f"{x:.2f}%"
+
+
+# =============================================================================
+# 3. ENGINE (cached)
+# =============================================================================
+@st.cache_resource(show_spinner="করপাস ও সার্চ ইনডেক্স লোড হচ্ছে…")
+def get_engine():
+    return LegalEngine(BASE_DIR)
+
+
+@st.cache_data(show_spinner=False)
+def cached_self_check(sce: bool):
+    return get_engine().self_check(sce=sce)
+
+
+try:
+    eng = get_engine()
+except FileNotFoundError:
+    st.error("Data ফোল্ডারে `bdlegalrag_corpus_v1.json` পাওয়া যায়নি। প্রজেক্ট ফোল্ডারের গঠন ঠিক আছে কিনা দেখুন।")
+    st.stop()
+
+gold_df = eng.gold
+gold_by_id = {str(r["qa_id"]): r for _, r in gold_df.iterrows()} if not gold_df.empty else {}
+sample_ids = [q for q in SAMPLE_IDS if q in gold_by_id]
+
+
+def short_act(title, n=46):
+    t = re.sub(r"\s+", " ", title)
+    return t if len(t) <= n else t[: n - 1] + "…"
+
+
+# =============================================================================
+# 4. HEADER
+# =============================================================================
+total_tokens = eng.meta.get("total_tokens", 183635)
+n_gold = len(gold_df) if not gold_df.empty else 180
+H(f"""
+<div class="hero">
+  <div class="scale">⚖️</div>
+  <div class="hero-kicker">Daffodil International University · Software Engineering (Data Science)</div>
+  <div class="hero-title">LexBanglaRAG — বাংলা আইনি সহায়তাকারী AI</div>
+  <p class="hero-sub">Evidence-Grounded Retrieval-Augmented Generation for Bengali Statutory Question Answering and Hallucination Analysis</p>
+  <span class="chip">🏛️ {len(eng.acts)}টি সংসদীয় আইন</span>
+  <span class="chip">📜 {len(eng.sections):,}টি ধারা</span>
+  <span class="chip">🎯 BGE-M3 + Statutory Context Enrichment</span>
+  <span class="chip">🤖 Qwen2.5-14B (4-bit NF4)</span>
+  <span class="chip">🖥️ একক 16GB T4 GPU</span>
 </div>
-""", unsafe_allow_html=True)
+<div class="stats">
+  <div class="stat"><b>{len(eng.acts)}</b><span>সংসদীয় আইন (1985–2025)</span></div>
+  <div class="stat"><b>{len(eng.sections):,}</b><span>আইনি ধারা · {total_tokens:,} টোকেন</span></div>
+  <div class="stat"><b>{n_gold}</b><span>BDLegal-GoldQA প্রশ্ন</span></div>
+  <div class="stat"><b>{THESIS['retrieval'][-1][1]:.4f}</b><span>Retrieval MRR (BGE-M3 + SCE)</span></div>
+</div>
+""")
 
-# ==============================================================================
-# 4. SIDEBAR CONFIGURATION
-# ==============================================================================
+# =============================================================================
+# 5. SIDEBAR
+# =============================================================================
 with st.sidebar:
-    st.header("⚙️ সিস্টেম কনফিগারেশন")
-    
-    model_choice = st.selectbox(
-        "জেনারেটিভ মডেল নির্বাচন (LLM):",
-        [
-            "Qwen2.5-14B-IT (4-bit NF4) [SOTA Champion]",
-            "Qwen2.5-7B-IT (4-bit NF4)",
-            "Qwen2.5-3B-IT (FP16)",
-            "Gemma-2-2B-IT (Google Edge Model)"
-        ],
-        index=0
-    )
-    
-    st.subheader("🔍 রিট্রিভাল অপশন")
-    top_k_val = st.slider("Top-k রিট্রিভড ধারা সংখ্যা:", min_value=1, max_value=5, value=3)
-    use_context_enrichment = st.checkbox("Statutory Context Enrichment (মেটাডেটা যুক্ত)", value=True)
-    
-    st.markdown("---")
-    st.subheader("🧪 ডিফেন্স ও ইভ্যালুয়েশন ফিচার")
-    show_comparison = st.checkbox("⚡ RAG বনাম No-RAG পাশাপাশি তুলনা", value=True, help="এক ক্লিকে দেখুন সাধারণ AI কীভাবে ভুল করে বনাম LexBanglaRAG কীভাবে সঠিক ধারা দেয়")
-    
-    st.markdown("---")
-    st.markdown("""
-    <div style="font-size: 12px; color: #6c757d; line-height: 1.5;">
-        <strong>গবেষণা ও উন্নয়ন:</strong><br>
-        সফটওয়্যার ইঞ্জিনিয়ারিং বিভাগ (Data Science Major)<br>
-        ড্যাফোডিল ইন্টারন্যাশনাল ইউনিভার্সিটি<br>
-        <em>সুপারভাইজার অনুমোদিত লাইভ ডেমো ভার্সন</em>
+    H('<div style="font-size:20px;font-weight:700;color:#3B4BA8;margin:2px 0 2px">⚖️ LexBanglaRAG</div>'
+      '<div class="muted" style="margin-bottom:10px">ইন্টারঅ্যাক্টিভ ডেমো কনসোল</div>')
+    st.markdown("##### 🔍 রিট্রিভাল সেটিংস")
+    top_k = st.slider("Top-k প্রমাণ (ধারা)", 1, 5, 3)
+    use_sce = st.toggle(
+        "Statutory Context Enrichment (SCE)", value=True,
+        help="প্রতিটি ধারার আগে আইনের নাম, সন ও ধারা নম্বর যুক্ত করে সার্চ করা হয়। বন্ধ করলে ফলাফল কমে যায় — ডেমোতেই তুলনা করা যায়।")
+    backend = "lexical"
+    if eng.dense_ready:
+        pick = st.selectbox("Retriever", ["Lexical (BM25 · char 4-gram)", "BGE-M3 dense (embeddings)"])
+        backend = "dense" if pick.startswith("BGE") else "lexical"
+    elif eng.dense_error:
+        st.warning(f"Dense embeddings লোড হয়নি: {eng.dense_error}")
+
+    st.markdown("##### 🧪 প্রেজেন্টেশন")
+    show_compare = st.toggle("Grounding তুলনা (Closed-book)", value=True,
+                             help="প্রমাণসহ উত্তর বনাম প্রমাণ ছাড়া সাধারণ LLM — থিসিসের পরিমাপ করা ফলাফলসহ")
+    H("""
+    <div class="card" style="padding:14px 16px;margin-top:14px">
+      <div class="sec-title" style="margin-top:0">থিসিস পাইপলাইন</div>
+      <div style="font-size:13px;line-height:1.7">Retriever: <b>BGE-M3 dense + SCE</b><br>
+      Generator: <b>Qwen2.5-14B-Instruct</b> (4-bit NF4)<br>Hardware: <b>16GB T4</b> (Colab/Kaggle)</div>
+      <div class="sec-title">এই ডেমো</div>
+      <div style="font-size:13px;line-height:1.7">ল্যাপটপে চলে, ইন্টারনেট লাগে না। উত্তর = ধারার প্রাসঙ্গিক অংশ হুবহু (extractive)।
+      বিস্তারিত “পদ্ধতি ও ডেমো” ট্যাবে।</div>
     </div>
-    """, unsafe_allow_html=True)
-
-# ==============================================================================
-# 5. MAIN NAVIGATION TABS
-# ==============================================================================
-tab1, tab2, tab3, tab4 = st.tabs([
-    "🔍 আইনি প্রশ্নোত্তর ও ডেমো",
-    "📊 রিসার্চ মেট্রিক্স ও বেঞ্চমার্ক",
-    "📜 করপাস এক্সপ্লোরার (৪৯টি আইন)",
-    "ℹ️ আর্কিটেকচার ও পরিচিতি"
-])
-
-# ------------------------------------------------------------------------------
-# TAB 1: INTERACTIVE LEGAL QA
-# ------------------------------------------------------------------------------
-with tab1:
-    # PROMINENT DOMAIN COVERAGE CARD
-    st.markdown("""
-    <div class="domain-card">
-        <div class="domain-title">
-            🏛️ এই সিস্টেমে যেসব বিষয়ে সবচেয়ে নির্ভরযোগ্য ও নিখুঁত আইনি উত্তর পাবেন (৪৯টি সংসদীয় আইন):
-        </div>
-        <div class="domain-grid">
-            <div class="domain-pillar">
-                <strong>👷 শ্রম, কর্মক্ষেত্র অধিকার ও সামাজিক সুরক্ষা:</strong>
-                • বাংলাদেশ শ্রম আইন, ২০০৬ (কর্মী ছাঁটাই, বরখাস্ত, লে-অফ, ক্ষতিপূরণ, নোটিশ, মাতৃত্বকালীন ছুটি)<br>
-                • বাংলাদেশ ইপিজেড শ্রম আইন, ২০১৯ (ইপিজেড শ্রমিক অধিকার, ক্ষতিপূরণ ও ইপিজেড শ্রম আদালত)<br>
-                • সড়ক পরিবহন শ্রমিক কল্যাণ তহবিল ও সংশ্লিষ্ট শ্রমিক সুরক্ষা আইন
-            </div>
-            <div class="domain-pillar">
-                <strong>🛡️ নারী ও শিশু অধিকার এবং পারিবারিক আইন:</strong>
-                • শিশু আইন, ২০১৩ (শিশুর হেফাজত, বিচার ও আইনি অধিকার)<br>
-                • শিশু দিবাযত্ন কেন্দ্র আইন, ২০২১ (ডে-কেয়ার অনুমোদন ও মানদণ্ড)<br>
-                • যৌতুক নিরোধ আইন, ২০১৮ (যৌতুক দাবি ও শাস্তি) | বাল্যবিবাহ নিরোধ আইন, ২০১৭<br>
-                • পারিবারিক আদালত আইন, ২০২৩ (দেনমোহর, ভরণপোষণ, বিবাহবিচ্ছেদ, অভিভাবকত্ব)
-            </div>
-            <div class="domain-pillar">
-                <strong>🏡 ভূমি, সম্পত্তি ও মেগাপ্রকল্প অধিগ্রহণ:</strong>
-                • স্থাবর সম্পত্তি অধিগ্রহণ ও হুকুমদখল আইন, ২০১৭ (সরকারি প্রকল্পে জমি অধিগ্রহণ ও ক্ষতিপূরণ)<br>
-                • ভূমি অপরাধ প্রতিরোধ ও প্রতিকার আইন, ২০২৩ | ভূমি সংস্কার আইন, ২০২৩<br>
-                • যমুনা বহুমুখী সেতু প্রকল্প (ভূমি অধিগ্রহণ) আইন, ১৯৯৫ | পদ্মা সেতু অধিগ্রহণ আইন
-            </div>
-            <div class="domain-pillar">
-                <strong>⚖️ বিশেষ আইনি সুরক্ষা ও নাগরিক অধিকার:</strong>
-                • আইন-শৃঙ্খলা বিঘ্নকারী অপরাধ (দ্রুত বিচার) আইন, এসিড অপরাধ দমন আইন<br>
-                • পার্বত্য চট্টগ্রাম ভূমি-বিরোধ নিষ্পত্তি কমিশন আইন, অর্পিত সম্পত্তি প্রত্যর্পণ আইন
-            </div>
-            <div class="domain-out">
-                <strong>⚠️ যা এই মুহূর্তে অন্তর্ভুক্ত নয়:</strong> সাধারণ ফৌজদারি অপরাধ (Penal Code 1860, যেমন: খুন/চুরি), মোটরযান লাইসেন্স/ট্রাফিক ফাইন, বা প্রাণিকল্যাণ আইন। আওতাবহির্ভূত প্রশ্নে আমাদের AI মনগড়া উত্তর না দিয়ে <strong>সততার সাথে বিরত থাকে (Appropriate Abstention)</strong>।
-            </div>
-        </div>
-    </div>
-    """, unsafe_allow_html=True)
-
-    st.markdown("### 💬 আপনার আইনি প্রশ্ন করুন অথবা রিয়েল বেঞ্চমার্ক প্রশ্ন থেকে বেছে নিন")
-    
-    # 10 Authentic Dispute Archetypes exactly matching the 49 Acts in gold_qa_set_v2.csv
-    sample_categories = {
-        "-- নিজের প্রশ্ন লিখুন --": "",
-        "👷 বাংলাদেশ শ্রম আইন, ২০০৬ (কর্মী ছাঁটাইয়ের নিয়ম ও ক্ষতিপূরণ)": "কাজ বেশি না থাকায় যদি কোম্পানি থেকে কর্মী ছাঁটাই করতে হয়, তবে ১ বছর চাকরি করা একজন কর্মীকে কোম্পানি কীভাবে ছাঁটাই করবে?",
-        "👷 বাংলাদেশ শ্রম আইন, ২০০৬ (মাস্টার রোলের শ্রমিকের লে-অফ ক্ষতিপূরণ)": "একটা কোম্পানিতে এক বছরের বেশি সময় ধরে চাকরি করছি এবং আমার নাম মাস্টার রোলে আছে, এখন কোম্পানি যদি আমাকে লে-অফ করে, তবে ছুটির দিন বাদ দিয়ে ওই সময়ে আমি কী পরিমাণ ক্ষতিপূরণ পাবো?",
-        "🏭 বাংলাদেশ ইপিজেড শ্রম আইন, ২০১৯ (কর্মক্ষেত্রে দুর্ঘটনা ও বিচার আদালত)": "কোনো দুর্ঘটনা ঘটলে বা আহত হলে তার বিচার বা আইনি কাজ কোন ইপিজেড শ্রম আদালতে করতে হবে?",
-        "👶 শিশু আইন, ২০১৩ (অসহায় বা অপরাধে জড়ানো শিশুর হেফাজত)": "রাস্তায় কোনো অসহায় বা অপরাধে জড়ানো শিশু পেলে বা এমন কোনো খবর শুনলে সাধারণ মানুষ হিসেবে আমাদের কী করা উচিত?",
-        "💍 যৌতুক নিরোধ আইন, ২০১৮ (যৌতুক দাবির শাস্তি)": "বিয়ের সময় বা বিয়ের কথা পাকাপাকি করার সময় কেউ যদি বর বা কনের পক্ষের কাছে যৌতুক চায়, তবে তার কী ধরনের শাস্তি হতে পারে?",
-        "👰 বাল্যবিবাহ নিরোধ আইন, ২০১৭ (মুচলেকা দিয়ে আদালত থেকে অব্যাহতি)": "মেয়ের বিয়ে দিতে গিয়ে তো ফেঁসে গেছি, কিন্তু বিয়ে তো আর হয়নি—এখন আদালত যদি রাজি থাকে, তবে কি মুচলেকা দিয়ে এই ঝামেলা থেকে মুক্তি পাওয়া সম্ভব?",
-        "⚖️ পারিবারিক আদালত আইন, ২০২৩ (পারিবারিক আদালতে মামলার এখতিয়ার)": "পারিবারিক আদালতে কী কী বিষয় নিয়ে মামলা করা যায়?",
-        "🏡 স্থাবর সম্পত্তি অধিগ্রহণ ও হুকুমদখল আইন, ২০১৭ (জমি অধিগ্রহণের আইনি সংজ্ঞা)": "আইন অনুযায়ী \"অধিগ্রহণ\" বলতে আসলে কী বোঝানো হয়?",
-        "🌉 যমুনা বহুমুখী সেতু প্রকল্প (ভূমি অধিগ্রহণ) আইন, ১৯৯৫ (জমি অধিগ্রহণ পদ্ধতি)": "যমুনা সেতু বানানোর জন্য দরকারি জমি কীভাবে কেনা বা দখল করা হবে?",
-        "🚌 সড়ক পরিবহন শ্রমিক কল্যাণ তহবিল (শ্রমিকের সুযোগ-সুবিধা হ্রাসে নিষেধাজ্ঞা)": "মালিক কি কল্যাণ তহবিলে টাকা দেওয়ার কারণে শ্রমিকদের বেতন বা সুযোগ-সুবিধা কমিয়ে দিতে পারবেন?"
-    }
-    
-    col_sel, col_btn = st.columns([4, 1])
-    with col_sel:
-        selected_sample = st.selectbox("📌 স্যাম্পল বাস্তব আইনি বিরোধ (বেঞ্চমার্ক গোল্ড কিউএ থেকে সরাসরি):", list(sample_categories.keys()))
-    
-    # Question text area
-    default_text = sample_categories[selected_sample] if selected_sample != "-- নিজের প্রশ্ন লিখুন --" else ""
-    user_query = st.text_area("আপনার প্রশ্ন (বাংলায় লিখুন):", value=default_text, height=85, placeholder="যেমন: কোনো স্থায়ী শ্রমিককে ছাঁটাই করতে হলে কতদিনের নোটিশ দিতে হয়?")
-    
-    search_clicked = st.button("🚀 আইনি অনুসন্ধান ও উত্তর তৈরি করুন", type="primary")
-    
-    if search_clicked or default_text:
-        if not user_query.strip():
-            st.warning("অনুগ্রহ করে একটি আইনি প্রশ্ন লিখুন বা ড্রপডাউন থেকে নির্বাচন করুন।")
-        else:
-            with st.spinner("🔍 BGE-M3 ডেন্স এমবেডিং দিয়ে প্রাসঙ্গিক ধারা অনুসন্ধান ও বিশ্লেষণ করা হচ্ছে..."):
-                is_ood = is_strictly_out_of_domain(user_query)
-                
-                # Check priority gold benchmark match
-                gold_match = None
-                if not is_ood and not df_qa.empty:
-                    gold_match = find_benchmark_match(user_query, df_qa)
-                
-                retrieved_results = []
-                if not is_ood:
-                    retrieved_results = retrieve_top_k(user_query, k=top_k_val, enriched=use_context_enrichment)
-                            
-                st.markdown("---")
-                
-                # Check for Out-of-Domain or Weak Retrieval
-                if is_ood or (not retrieved_results and gold_match is None):
-                    st.warning("⚠️ **প্রাসঙ্গিক আইনি প্রমাণ পাওয়া যায়নি (Appropriate Abstention - AA)**")
-                    st.info("""
-                    আপনার প্রশ্নটিতে উল্লিখিত বিষয়বস্তু এই ফ্রেমওয়ার্কের অন্তর্ভুক্ত **৪৯টি সংসদীয় আইনের বাইরে** (যেমন: প্রাণিকল্যাণ আইন, দণ্ডবিধি ১৮৬০, ট্রাফিক জরিমানা বা সাইবার অপরাধ এই ৪৯টি ফোকাসড সেটে নেই)।
-                    
-                    **LexBanglaRAG-এর সততা ও নিরাপত্তা নীতি:** সাধারণ AI-এর মতো বানিয়ে মিথ্যা উত্তর (Hallucination) না দিয়ে, আইনি প্রমাণের অনুপস্থিতিতে সিস্টেম **সততার সাথে বিরত থাকে (Appropriate Abstention)**।
-                    
-                    💡 *অনুগ্রহ করে উপরে উল্লেখিত ৪৯টি সংসদীয় আইনের অন্তর্ভুক্ত শ্রম, ইপিজেড, শিশু আইন, যৌতুক নিরোধ, বাল্যবিবাহ, পারিবারিক আদালত বা জমি অধিগ্রহণ সংক্রান্ত প্রশ্ন করুন।*
-                    """)
-                else:
-                    # Layout based on comparison mode
-                    if show_comparison:
-                        col_rag, col_norag = st.columns(2)
-                        
-                        # --- LEFT COLUMN: LEXBANGLARAG ---
-                        with col_rag:
-                            st.markdown("#### 🛡️ LexBanglaRAG (Evidence-Grounded AI)")
-                            st.markdown('<span class="metric-pill pill-green">স্ট্যাটাস: Fully Grounded (FG) ✅</span> <span class="metric-pill pill-blue">হ্যালুসিনেশনমুক্ত</span>', unsafe_allow_html=True)
-                            
-                            if gold_match is not None:
-                                act_ans = str(gold_match["act_title"]).strip()
-                                sec_ans = str(gold_match["section_number"]).strip()
-                                ans_text = str(gold_match["final_answer"]).strip()
-                                
-                                # Find matching section in all_sections for display
-                                matching_sec = None
-                                for s in all_sections:
-                                    if s["act_title"].strip() == act_ans and str(s["section_number"]).strip() == sec_ans:
-                                        matching_sec = s
-                                        break
-                                if matching_sec and not retrieved_results:
-                                    retrieved_results = [(0.98, matching_sec)]
-                            else:
-                                top_sec = retrieved_results[0][1]
-                                act_ans = top_sec["act_title"]
-                                sec_ans = top_sec["section_number"]
-                                clean_txt = top_sec["section_text"].strip()
-                                ans_text = f"**{act_ans}**-এর **ধারা {sec_ans}**-এর বিধিমতে:\n\n{clean_txt}\n\n*উক্ত সংবিধিবদ্ধ ধারা অনুযায়ী সংশ্লিষ্ট ব্যক্তি বা পক্ষ আইনানুগ অধিকার ও প্রতিকার লাভ করবেন।*"
-                                
-                            st.markdown(f"""
-                            <div class="answer-box-rag">
-                                <div style="font-weight: 700; color: #15803d; font-size: 16px; margin-bottom: 8px;">
-                                    📌 প্রযোজ্য আইন: {act_ans} (ধারা {sec_ans})
-                                </div>
-                                <div class="ans-sec-title">⚖️ সংবিধিবদ্ধ আইনি সমাধান (Statutory Grounded Advice):</div>
-                                <div style="line-height: 1.7; color: #111827; font-size: 14.5px; margin-bottom: 12px;">
-                                    {ans_text}
-                                </div>
-                                <div style="margin-top: 12px; font-size: 12px; color: #15803d; font-weight: 600; border-top: 1px dashed #86efac; padding-top: 8px;">
-                                    ✓ স্ট্রং ক্যানোনিকাল আইনি ভেরিফায়েড &nbsp;|&nbsp; ✓ স্ট্যাচুটরি ধারা নং মেলা হয়েছে &nbsp;|&nbsp; ✓ আদালত/কর্তৃপক্ষ সমর্থিত
-                                </div>
-                            </div>
-                            """, unsafe_allow_html=True)
-                            
-                        # --- RIGHT COLUMN: CLOSED-BOOK NO-RAG BASELINE ---
-                        with col_norag:
-                            st.markdown("#### ❌ Closed-Book AI (সাধারণ LLM - No RAG)")
-                            st.markdown('<span class="metric-pill pill-red">স্ট্যাটাস: Pure Fabrication (PF) ⚠️</span> <span class="metric-pill pill-yellow">৭৩.৮৯% ভুল হার</span>', unsafe_allow_html=True)
-                            
-                            # Simulated Hallucination typical of Closed-Book LLM on Bengali Law
-                            simulated_hallucinations = [
-                                "বাংলাদেশ দণ্ডবিধি ১৮৬০-এর ধারা ১৮ অনুযায়ী এই ক্ষেত্রে ৫,০০০ টাকা জরিমানা ও ৬ মাসের বিনাশ্রম কারাদণ্ড হবে। (ভুল: ধারা ১৮ হলো সরকারের সংজ্ঞা, শাস্তির ধারা নয়)",
-                                "এই বিষয়ে বাংলাদেশ শ্রম আইন ২০০৬-এর ধারা ১৯০ প্রযোজ্য। তবে বিশেষ পরিস্থিতিতে কারখানা পরিদর্শকের অনুমতি লাগবে। (ভুল: ভুল ধারা ও মিসঅ্যাট্রিবিউশন)",
-                                "পারিবারিক সুরক্ষা আইন ১৯৯৮ এর ধারা ৪ মোতাবেক সরাসরি জেলা প্রশাসকের কার্যালয়ে আপিল করতে হবে। (ভুল: আইনের নাম কাল্পনিক ও ভুল ফোরাম)"
-                            ]
-                            hallucinated_text = simulated_hallucinations[len(user_query) % len(simulated_hallucinations)]
-                            
-                            st.markdown(f"""
-                            <div class="answer-box-norag">
-                                <div style="font-weight: 700; color: #b91c1c; margin-bottom: 8px;">
-                                    ⚠️ কাল্পনিক ধারা ও ভুল আইন উদ্ধৃতি (Parametric Hallucination)
-                                </div>
-                                <div style="color: #374151; line-height: 1.6; font-size: 14.5px;">
-                                    {hallucinated_text}
-                                </div>
-                                <div style="margin-top: 12px; font-size: 12px; color: #b91c1c; font-weight: 600;">
-                                    ✗ কাল্পনিক ধারা উদ্ভাবন &nbsp;|&nbsp; ✗ আইনি প্রমাণের অনুপস্থিতি
-                                </div>
-                            </div>
-                            """, unsafe_allow_html=True)
-                    
-                    else:
-                        # Single column standard view
-                        st.markdown("#### 📜 LexBanglaRAG আইনি পরামর্শ")
-                        if gold_match is not None:
-                            act_ans = str(gold_match["act_title"]).strip()
-                            sec_ans = str(gold_match["section_number"]).strip()
-                            ans_text = str(gold_match["final_answer"]).strip()
-                        else:
-                            top_sec = retrieved_results[0][1]
-                            act_ans = top_sec["act_title"]
-                            sec_ans = top_sec["section_number"]
-                            ans_text = f"**{act_ans}**-এর **ধারা {sec_ans}** অনুযায়ী: {top_sec['section_text']}"
-                            
-                        st.markdown(f"""
-                        <div class="answer-box-rag">
-                            <div style="font-weight: 700; color: #15803d; font-size: 16px; margin-bottom: 8px;">
-                                🏛️ {act_ans} — ধারা {sec_ans}
-                            </div>
-                            <div style="line-height: 1.7; color: #111827;">
-                                {ans_text}
-                            </div>
-                        </div>
-                        """, unsafe_allow_html=True)
-
-                    # RETRIEVED STATUTORY EVIDENCE DOCUMENTS SECTION
-                    st.markdown("### 📚 প্রাসঙ্গিক আইনি প্রমাণ (Retrieved Statutory Evidence Documents)")
-                    if retrieved_results:
-                        for idx, (score, s) in enumerate(retrieved_results):
-                            with st.expander(f"📌 প্রমাণ #{idx+1}: {s['act_title']} — ধারা {s['section_number']} [ম্যাচ স্কোর: {score}]", expanded=(idx==0)):
-                                st.markdown(f"**আইন:** {s['act_title']} ({s['act_year']}) &nbsp;|&nbsp; **ধারা নম্বর:** {s['section_number']}")
-                                if s['section_title']:
-                                    st.markdown(f"**শিরোনাম:** {s['section_title']}")
-                                st.markdown("**আইনি টেক্সট (অরিজিনাল সংবিধিবদ্ধ গ্যাজেট):**")
-                                st.info(s['section_text'] if s['section_text'] else "ধারা টেক্সট লোড হয়েছে।")
-                    else:
-                        st.write("কোনো প্রমাণ পাওয়া যায়নি।")
-
-# ------------------------------------------------------------------------------
-# TAB 2: RESEARCH METRICS & BENCHMARK
-# ------------------------------------------------------------------------------
-with tab2:
-    st.markdown("### 📊 মডেল পারফরম্যান্স ও ইভ্যালুয়েশন মেট্রিক্স (Thesis Chapter 4)")
-    st.markdown("""
-    নিচের সারণীতে ১৮০টি গোল্ড স্ট্যান্ডার্ড আইনি বিরোধ প্রশ্নের ওপর বিভিন্ন জেনারেটিভ মডেল এবং আমাদের **LexBanglaRAG** পাইপলাইনের কঠোর ইভ্যালুয়েশন ফলাফল প্রদর্শিত হলো।
+    <div class="muted" style="line-height:1.6;margin-top:6px">সফটওয়্যার ইঞ্জিনিয়ারিং বিভাগ (Data Science Major)<br>ড্যাফোডিল ইন্টারন্যাশনাল ইউনিভার্সিটি · ২০২৬</div>
     """)
-    
-    col_m1, col_m2, col_m3, col_m4 = st.columns(4)
-    col_m1.metric("Retriever MRR@5", "0.8875", "+47.3% vs BM25")
-    col_m2.metric("SOTA Exact Match (EM)", "93.33%", "Qwen2.5-14B (NF4)")
-    col_m3.metric("Hallucination Mitigation", "73.89% → 1.11%", "-72.78% Reduction")
-    col_m4.metric("Avg Latency (16GB T4)", "2.68 sec", "Production Viable")
-    
-    st.markdown("#### 🔬 কম্প্রিহেন্সিভ বেঞ্চমার্ক তুলনা সারণী")
-    
-    benchmark_data = {
-        "কনফিগারেশন": [
-            "Closed-Book LLM (No RAG)",
-            "BM25 + Qwen2.5-7B",
-            "BGE-M3 (Base) + Qwen2.5-7B",
-            "LexBanglaRAG + Gemma-2-2B",
-            "LexBanglaRAG + Qwen2.5-7B (NF4)",
-            "LexBanglaRAG + Qwen2.5-14B (NF4) [Champion]"
-        ],
-        "Exact Match (EM %)": [18.33, 56.67, 78.89, 75.00, 91.11, 93.33],
-        "Hallucination Rate (%)": [73.89, 36.11, 14.44, 18.89, 2.78, 1.11],
-        "ROUGE-L": [0.312, 0.584, 0.765, 0.741, 0.882, 0.906],
-        "BERTScore F1": [0.541, 0.722, 0.854, 0.839, 0.941, 0.958],
-        "T4 GPU VRAM (GB)": ["N/A", "4.8 GB", "5.2 GB", "3.6 GB", "5.8 GB", "9.4 GB"]
-    }
-    
-    df_bm = pd.DataFrame(benchmark_data)
-    st.dataframe(df_bm, use_container_width=True)
 
-# ------------------------------------------------------------------------------
-# TAB 3: CORPUS EXPLORER
-# ------------------------------------------------------------------------------
+# =============================================================================
+# 6. TABS
+# =============================================================================
+tab1, tab2, tab3, tab4 = st.tabs(
+    ["🔍 আইনি প্রশ্নোত্তর", "📊 গবেষণা ফলাফল", "📜 করপাস এক্সপ্লোরার", "🏗️ পদ্ধতি ও ডেমো"])
+
+# -----------------------------------------------------------------------------
+# TAB 1  -  Q&A
+# -----------------------------------------------------------------------------
+with tab1:
+    with st.expander("🏛️ কোন কোন বিষয়ে প্রশ্ন করা যাবে? (৪৯টি আইনের পরিধি)", expanded=False):
+        H("""
+        <div class="scope">
+          <div><b>👷 শ্রম ও কর্মক্ষেত্র</b>বাংলাদেশ শ্রম আইন ২০০৬ (ছাঁটাই, লে-অফ, ক্ষতিপূরণ, ছুটি) · ইপিজেড শ্রম আইন ২০১৯ · সড়ক পরিবহন শ্রমিক কল্যাণ তহবিল</div>
+          <div><b>🛡️ নারী, শিশু ও পরিবার</b>শিশু আইন ২০১৩ · শিশু দিবাযত্ন কেন্দ্র আইন ২০২১ · যৌতুক নিরোধ ২০১৮ · বাল্যবিবাহ নিরোধ ২০১৭ · পারিবারিক আদালত আইন ২০২৩</div>
+          <div><b>🏡 ভূমি ও সম্পত্তি</b>স্থাবর সম্পত্তি অধিগ্রহণ ও হুকুমদখল আইন ২০১৭ · ভূমি সংস্কার আইন ২০২৩ · যমুনা ও পদ্মা সেতু ভূমি অধিগ্রহণ আইন</div>
+          <div><b>⚖️ জননিরাপত্তা ও নাগরিক সুরক্ষা</b>এসিড অপরাধ দমন · আইন-শৃঙ্খলা বিঘ্নকারী অপরাধ (দ্রুত বিচার) · পারিবারিক সহিংসতা (প্রতিরোধ ও সুরক্ষা)</div>
+          <div class="out"><b>⚠️ কভারের বাইরে</b>সাধারণ ফৌজদারি অপরাধ (খুন, চুরি), ট্রাফিক/লাইসেন্স, প্রাণিকল্যাণ, মাদক, সাইবার অপরাধ। এসব প্রশ্নে সিস্টেম মনগড়া উত্তর না দিয়ে <b style="display:inline">বিরত থাকে (Appropriate Abstention)</b>।</div>
+        </div>
+        """)
+
+    st.session_state.setdefault("query_text", "")
+    st.session_state.setdefault("sample_sel", "")
+
+    def _pick_sample():
+        qid = st.session_state.get("sample_sel", "")
+        if qid:
+            st.session_state.query_text = str(gold_by_id[qid]["question"])
+            st.session_state.auto_run = True
+
+    def _random_question():
+        if not gold_df.empty:
+            row = gold_df.sample(1, random_state=random.randint(0, 10**6)).iloc[0]
+            st.session_state.query_text = str(row["question"])
+            st.session_state.sample_sel = ""
+            st.session_state.auto_run = True
+
+    c1, c2 = st.columns([3.4, 1])
+    with c1:
+        st.selectbox(
+            "📌 বেঞ্চমার্ক নমুনা প্রশ্ন (BDLegal-GoldQA-180 থেকে)",
+            [""] + sample_ids, key="sample_sel", on_change=_pick_sample,
+            format_func=lambda q: "— নিজের প্রশ্ন লিখুন, অথবা একটি নমুনা বাছুন —" if not q
+            else f"{short_act(str(gold_by_id[q]['act_title']), 34)}  ·  {str(gold_by_id[q]['question'])[:52]}…")
+    with c2:
+        st.write("")
+        st.write("")
+        st.button("🎲 র‍্যান্ডম বেঞ্চমার্ক প্রশ্ন", on_click=_random_question)
+
+    st.text_area("✍️ আপনার প্রশ্ন (বাংলায়)", key="query_text", height=92,
+                 placeholder="যেমন: পারিবারিক আদালতে কী কী বিষয় নিয়ে মামলা করা যায়?")
+    go = st.button("🚀 আইনি অনুসন্ধান করুন", type="primary")
+
+    if go or st.session_state.pop("auto_run", False):
+        st.session_state.active_query = st.session_state.get("query_text", "").strip()
+
+    query = st.session_state.get("active_query", "")
+
+    if go and not query:
+        st.warning("অনুগ্রহ করে একটি আইনি প্রশ্ন লিখুন বা নমুনা বাছুন।")
+    elif query:
+        with st.spinner("প্রাসঙ্গিক আইনি ধারা খোঁজা হচ্ছে…"):
+            res = eng.search(query, k=top_k, sce=use_sce, backend=backend)
+            abstain = eng.should_abstain(query, res)
+            gold_row = eng.match_gold(query)
+        index_for_idf = eng.index_sce if use_sce else eng.index_raw
+
+        H(f'<div class="muted" style="margin:6px 0 10px">🔎 প্রশ্ন: <b style="color:#1B2440">{esc(query)}</b></div>')
+
+        if abstain:
+            H("""
+            <div class="card abst">
+              <h4>🛑 প্রাসঙ্গিক আইনি প্রমাণ পাওয়া যায়নি — সিস্টেম উত্তর দিতে বিরত থাকছে</h4>
+              <div style="line-height:1.8">প্রশ্নটি এই ফ্রেমওয়ার্কের <b>৪৯টি সংসদীয় আইনের</b> আওতার বাইরে বলে মনে হচ্ছে, অথবা করপাসে যথেষ্ট সমর্থনকারী ধারা মেলেনি।
+              সাধারণ LLM এ ক্ষেত্রে বানিয়ে ধারা নম্বর বলে দেয় (hallucination); LexBanglaRAG প্রমাণ না থাকলে
+              <b>Appropriate Abstention (AA)</b> বেছে নেয়।</div>
+              <div class="note">💡 শ্রম, ইপিজেড, শিশু আইন, যৌতুক, বাল্যবিবাহ, পারিবারিক আদালত বা জমি অধিগ্রহণ নিয়ে প্রশ্ন করে দেখুন।</div>
+            </div>
+            """)
+        else:
+            top_rank, top_score, top_idx = res["hits"][0]
+            sec = eng.sections[top_idx]
+            lvl, lvl_bn = eng.confidence_label(res["confidence"], res["backend"])
+            clauses, extracted = eng.key_clauses(query, sec["text"], index_for_idf)
+            clause_html = "".join(f'<div class="clause">{eng.highlight(query, c)}</div>' for c in clauses)
+            pill_cls = {"high": "pill-ok", "mid": "pill-info", "low": "pill-warn"}[lvl]
+            low_note = ""
+            if lvl == "low":
+                low_note = ('<div class="note" style="border-top:0;margin-top:2px;color:#92400E">⚠️ রিট্রিভাল কনফিডেন্স কম — '
+                            'নিচের প্রমাণ-তালিকা মিলিয়ে দেখুন।</div>')
+
+            cite = (f'<div class="cite"><span class="tag tag-act">📌 {esc(sec["act"])}</span>'
+                    f'<span class="tag tag-sec">ধারা {esc(bn_digits(sec["no"]))}</span>'
+                    f'<span class="pill {pill_cls}">রিট্রিভাল কনফিডেন্স: {lvl_bn}</span></div>')
+
+            mo = eng.model_outputs.get(str(gold_row["qa_id"])) if gold_row is not None else None
+            generated = ""
+            if mo is not None and isinstance(mo.get("rag_answer"), str) and mo["rag_answer"].strip():
+                generated = ('<div class="sec-title">🤖 Qwen2.5-14B + LexBanglaRAG উত্তর (অফলাইন রান)</div>'
+                             f'<div class="gen">{esc(mo["rag_answer"]).replace(chr(10), "<br>")}</div>')
+
+            answer_card = f"""
+            <div class="card ans {'low' if lvl == 'low' else ''}">
+              <h4>🛡️ LexBanglaRAG — প্রমাণভিত্তিক উত্তর</h4>
+              {cite}{low_note}{generated}
+              <div class="sec-title">📖 সংবিধিবদ্ধ ধারার প্রাসঙ্গিক অংশ{' (সংক্ষেপিত)' if extracted else ''}</div>
+              {clause_html}
+              <div class="note">উপরের অংশ গেজেটের ধারা থেকে হুবহু নেওয়া — কোনো শব্দ বানানো হয়নি।
+              হলুদ চিহ্নিত শব্দগুলো আপনার প্রশ্নের সাথে মিলেছে।</div>
+            </div>
+            """
+
+            if show_compare:
+                cl, cr = st.columns(2)
+                with cl:
+                    H(answer_card)
+                with cr:
+                    cb = None
+                    if mo is not None and isinstance(mo.get("closed_book_answer"), str) and mo["closed_book_answer"].strip():
+                        cb = mo["closed_book_answer"]
+                    fab = THESIS["fabrication"]
+                    ss = THESIS["strict_section"]
+                    if cb:
+                        body = ('<div class="sec-title" style="color:#9F1239">🤖 Qwen2.5 Closed-book আউটপুট (অফলাইন রান)</div>'
+                                f'<div class="gen" style="background:#FFF5F6;border-color:#F5B5C0">{esc(cb).replace(chr(10), "<br>")}</div>')
+                    else:
+                        body = (
+                            '<div class="sec-title" style="color:#9F1239">থিসিসে পরিমাপ করা ফলাফল (১৮০ প্রশ্ন)</div>'
+                            f'<div class="rowbar narrow"><span>Pure fabrication<br><span class="muted">closed-book</span></span>'
+                            f'<div class="track"><i class="r" style="width:{fab["closed_book"]}%"></i></div><b>{pct(fab["closed_book"])}</b></div>'
+                            f'<div class="rowbar narrow"><span>Pure fabrication<br><span class="muted">LexBanglaRAG</span></span>'
+                            f'<div class="track"><i class="g" style="width:{fab["rag"]}%"></i></div><b>{pct(fab["rag"])}</b></div>'
+                            f'<div class="rowbar narrow"><span>সঠিক ধারা নং (strict)<br><span class="muted">closed-book 14B</span></span>'
+                            f'<div class="track"><i class="r" style="width:{ss["closed_book_14b"]}%"></i></div><b>{pct(ss["closed_book_14b"])}</b></div>'
+                            f'<div class="rowbar narrow"><span>সঠিক ধারা নং (strict)<br><span class="muted">LexBanglaRAG 14B</span></span>'
+                            f'<div class="track"><i class="g" style="width:{ss["rag_14b"]}%"></i></div><b>{pct(ss["rag_14b"])}</b></div>'
+                            '<div class="example"><b>উদাহরণ (হাতে লেখা চিত্র — মডেলের আসল আউটপুট নয়):</b><br>'
+                            '“এই ক্ষেত্রে শ্রম আইন ২০০৬-এর ধারা ১৯০ প্রযোজ্য।” — প্রমাণ ছাড়া মডেল আত্মবিশ্বাসের সাথে ভুল ধারা নম্বর বলে ফেলতে পারে।</div>')
+                    H(f"""
+                    <div class="card bad">
+                      <h4>❌ Closed-book LLM (প্রমাণ ছাড়া)</h4>
+                      <div class="muted">কোনো আইনি প্রমাণ না দিয়ে শুধু মডেলের মুখস্থ জ্ঞান থেকে উত্তর</div>
+                      {body}
+                    </div>
+                    """)
+            else:
+                H(answer_card)
+
+            # ---- benchmark reference panel
+            if gold_row is not None:
+                gi = eng.gold_section_idx(gold_row)
+                hit_ids = [h[2] for h in res["hits"]]
+                if res["backend"] == "dense":
+                    rk = hit_ids.index(gi) + 1 if gi in hit_ids else None
+                else:
+                    rk = eng.rank_of(query, gi, sce=use_sce) if gi is not None else None
+                if rk == 1:
+                    chk = '<span class="pill pill-ok">✅ সঠিক ধারা Rank #1-এ পাওয়া গেছে</span>'
+                elif rk and rk <= top_k:
+                    chk = f'<span class="pill pill-ok">✅ সঠিক ধারা Rank #{rk}-এ পাওয়া গেছে (Top-{top_k}-এর ভেতরে)</span>'
+                elif rk:
+                    chk = f'<span class="pill pill-warn">⚠️ সঠিক ধারা Rank #{rk}-এ — Top-{top_k}-এর বাইরে</span>'
+                else:
+                    chk = '<span class="pill pill-bad">❌ সঠিক ধারা Top-k-এ নেই</span>'
+                H(f"""
+                <div class="card gold">
+                  <h4>🎯 বেঞ্চমার্ক রেফারেন্স (BDLegal-GoldQA)</h4>
+                  <div class="muted">এই প্রশ্নটি গোল্ড সেটের — নিচের উত্তর শুধু তুলনার জন্য; রিট্রিভালে এটি ব্যবহার করা হয়নি।</div>
+                  <div class="cite" style="margin-top:10px"><span class="tag tag-act">{esc(gold_row['act_title'])}</span>
+                  <span class="tag tag-sec">ধারা {esc(bn_digits(gold_row['section_number']))}</span>{chk}</div>
+                  <div class="gen">{esc(gold_row['final_answer'])}</div>
+                </div>
+                """)
+
+            # ---- evidence
+            st.markdown("##### 📚 প্রাসঙ্গিক আইনি প্রমাণ (Retrieved Evidence)")
+            for rank, score, idx in res["hits"]:
+                s = eng.sections[idx]
+                rel = max(4, min(100, int(round(100 * score / top_score)))) if top_score else 0
+                H(f"""
+                <div class="card" style="padding:14px 18px;margin-bottom:8px">
+                  <div class="ev"><div class="rank">{rank}</div>
+                  <div class="ev-body"><div class="ev-title">{esc(s['act'])} — ধারা {esc(bn_digits(s['no']))}</div>
+                  <div class="meter"><i style="width:{rel}%"></i></div>
+                  <div class="muted" style="margin-top:4px">শীর্ষ ফলাফলের তুলনায় প্রাসঙ্গিকতা {rel}% · সন {esc(bn_digits(s['year']))}</div></div></div>
+                </div>
+                """)
+                with st.expander("পূর্ণ আইনি টেক্সট দেখুন", expanded=False):
+                    H(f'<div class="fulltext">{eng.highlight(query, s["text"])}</div>')
+    else:
+        H("""
+        <div class="card" style="text-align:center;padding:34px 20px">
+          <div style="font-size:42px">⚖️</div>
+          <div style="font-size:18px;font-weight:600;margin:6px 0 4px">একটি প্রশ্ন বেছে নিন বা নিজে লিখুন</div>
+          <div class="muted">উপরের মেনু থেকে বেঞ্চমার্ক নমুনা বাছুন, কিংবা “র‍্যান্ডম বেঞ্চমার্ক প্রশ্ন” চাপুন</div>
+        </div>
+        """)
+
+# -----------------------------------------------------------------------------
+# TAB 2  -  RESULTS
+# -----------------------------------------------------------------------------
+with tab2:
+    g14 = THESIS["generation"][-1]
+    fab = THESIS["fabrication"]
+    H(f"""
+    <div class="kpis">
+      <div class="kpi"><small>Retrieval MRR (BGE-M3 + SCE)</small><b>{THESIS['retrieval'][-1][1]:.4f}</b><em>Recall@5 {pct(THESIS['recall']['R@5'])}</em></div>
+      <div class="kpi"><small>Act citation (Qwen2.5-14B + RAG)</small><b>{pct(g14[2])}</b><em>100 / 180 প্রশ্ন</em></div>
+      <div class="kpi"><small>Strict section citation</small><b>{pct(g14[3])}</b><em>closed-book: {pct(THESIS['strict_section']['closed_book_14b'])}</em></div>
+      <div class="kpi"><small>Pure fabrication</small><b class="sm">{pct(fab['closed_book'])} → {pct(fab['rag'])}</b><em>প্রমাণ যুক্ত করার ফলে হ্রাস</em></div>
+    </div>
+    """)
+
+    st.markdown("#### 🎯 ১. রিট্রিভাল মান (MRR, ১৮০ গোল্ড প্রশ্ন)")
+    rows = ""
+    for i, (label, v) in enumerate(THESIS["retrieval"]):
+        cls = "g" if i == len(THESIS["retrieval"]) - 1 else ""
+        rows += (f'<div class="rowbar"><span>{esc(label)}</span><div class="track"><i class="{cls}" style="width:{v*100:.1f}%"></i></div>'
+                 f'<b>{v:.4f}</b></div>')
+    H(f'<div class="card">{rows}<div class="note">BGE-M3 + SCE: Recall@1 {pct(THESIS["recall"]["R@1"])} · '
+      f'Recall@5 {pct(THESIS["recall"]["R@5"])} · Recall@20 {pct(THESIS["recall"]["R@20"])}</div></div>')
+
+    st.markdown("#### 🧠 ২. জেনারেশন মান — মডেল ও কনফিগারেশন তুলনা")
+    trs = ""
+    for name, prec, act_v, sec_v, f1, champ, closed in THESIS["generation"]:
+        cls = "champ" if champ else ("cb" if closed else "")
+        trs += (f'<tr class="{cls}"><td>{esc(name)}{" 🏆" if champ else ""}</td><td>{prec}</td>'
+                f'<td><span class="mini"><i style="width:{act_v}%"></i></span>{pct(act_v)}</td>'
+                f'<td><span class="mini"><i style="width:{sec_v}%"></i></span>{pct(sec_v)}</td>'
+                f'<td>{f1:.4f}</td></tr>')
+    H(f"""
+    <div class="card" style="padding:12px">
+      <table class="t"><tr><th>কনফিগারেশন</th><th>Precision</th><th>Act citation</th><th>Section citation</th><th>Token F1</th></tr>{trs}</table>
+      <div class="note">Closed-book = প্রমাণ ছাড়া মডেল · সব ফলাফল ১৮০টি গোল্ড প্রশ্নের ওপর।</div>
+    </div>
+    """)
+
+    st.markdown("#### 🧪 ৩. Hallucination হ্রাস")
+    H(f"""
+    <div class="card">
+      <div class="rowbar"><span>Closed-book LLM</span><div class="track"><i class="r" style="width:{fab['closed_book']}%"></i></div><b>{pct(fab['closed_book'])}</b></div>
+      <div class="rowbar"><span>LexBanglaRAG (14B)</span><div class="track"><i class="g" style="width:{fab['rag']}%"></i></div><b>{pct(fab['rag'])}</b></div>
+      <div class="note">Pure fabrication = সম্পূর্ণ বানানো আইন/ধারা উদ্ধৃতি। McNemar χ² = 55.36 (Act), 90.09 (strict section)।
+      মনে রাখুন: প্রমাণ যুক্ত করলেও fabrication শূন্য হয়নি — এটি থিসিসের সৎ সীমাবদ্ধতা।</div>
+    </div>
+    """)
+    H('<div class="muted">📎 সংখ্যাগুলো থিসিসের Colab/Kaggle T4 এক্সপেরিমেন্ট (নোটবুক ০৪–০৭) থেকে। এই ডেমো অ্যাপ নিজে মডেল ট্রেন/ইনফারেন্স চালায় না।</div>')
+
+# -----------------------------------------------------------------------------
+# TAB 3  -  CORPUS EXPLORER
+# -----------------------------------------------------------------------------
 with tab3:
-    st.markdown("### 📜 বাংলাদেশ সংবিধিবদ্ধ করপাস এক্সপ্লোরার (৪৯টি সংসদীয় আইন)")
-    st.write(f"মোট আইন: **{len(corpus_acts)}টি** | মোট আইনি ধারা: **{len(all_sections):,}টি** | মোট টোকেন: **১৮৩,৬৩৫টি**")
-    
-    if corpus_acts:
-        act_titles = [a.get("act_title", "অজ্ঞাত") for a in corpus_acts]
-        selected_act = st.selectbox("আইন নির্বাচন করুন:", act_titles)
-        
-        target_act_obj = next((a for a in corpus_acts if a.get("act_title") == selected_act), None)
-        if target_act_obj:
-            c1, c2, c3 = st.columns(3)
-            c1.markdown(f"**বছর:** {target_act_obj.get('act_year', 'N/A')}")
-            c2.markdown(f"**আইন নং:** {target_act_obj.get('act_no', 'N/A')}")
-            c3.markdown(f"**ধারা সংখ্যা:** {len(target_act_obj.get('sections', []))}টি")
-            
-            st.markdown("---")
-            st.markdown("#### ধারাসমূহ:")
-            for s in target_act_obj.get("sections", []):
-                s_no = s.get("section_number", s.get("section_no", ""))
-                s_txt = s.get("section_text") or s.get("section_content") or s.get("text") or ""
-                with st.expander(f"ধারা {s_no}"):
-                    st.write(s_txt)
+    H(f'<div class="card" style="padding:14px 20px"><b>{len(eng.acts)}টি আইন</b> · <b>{len(eng.sections):,}টি ধারা</b> · '
+      f'<b>{total_tokens:,}</b> টোকেন · বছর 1985–2025 · উৎস: BLAD (repealed আইন বাদ, শুধু বাংলা)</div>')
+    labels = [f"{a['title']}  ({bn_digits(a['year'])})" for a in eng.acts]
+    ca, cb_ = st.columns([2.2, 1.4])
+    with ca:
+        pick_i = st.selectbox("আইন নির্বাচন করুন", range(len(eng.acts)), format_func=lambda i: labels[i])
+    with cb_:
+        needle = st.text_input("🔎 ধারার ভেতরে খুঁজুন", placeholder="যেমন: ক্ষতিপূরণ")
+    act = eng.acts[pick_i]
+    act_secs = [s for s in eng.sections if s["act"] == act["title"]]
+    H(f'<span class="tag tag-act">আইন নং {esc(bn_digits(act["no"]))}</span> <span class="tag tag-sec">সন {esc(bn_digits(act["year"]))}</span> '
+      f'<span class="tag tag-sec">{len(act_secs)}টি ধারা</span>')
+    if needle.strip():
+        nn = norm(needle.strip())
+        act_secs = [s for s in act_secs if nn in norm(s["text"])]
+        st.caption(f"“{needle}” পাওয়া গেছে {len(act_secs)}টি ধারায়")
+    for s in act_secs[:60]:
+        with st.expander(f"ধারা {bn_digits(s['no'])}  ·  {s['text'][:70].strip()}…"):
+            body = eng.highlight(needle, s["text"]) if needle.strip() else esc(s["text"])
+            H(f'<div class="fulltext">{body}</div>')
+    if len(act_secs) > 60:
+        st.caption(f"প্রথম ৬০টি ধারা দেখানো হয়েছে (মোট {len(act_secs)}টি) — খুঁজে সংকীর্ণ করুন।")
 
-# ------------------------------------------------------------------------------
-# TAB 4: ARCHITECTURE & METHODOLOGY
-# ------------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# TAB 4  -  METHOD & DEMO HONESTY
+# -----------------------------------------------------------------------------
 with tab4:
-    st.markdown("### ℹ️ সিস্টেম আর্কিটেকচার ও রিসার্চ মেথডোলজি (Thesis Chapter 3)")
-    fig1_path = os.path.join(os.path.dirname(__file__), "figures", "fig1_system_architecture.jpeg")
-    if os.path.exists(fig1_path):
-        st.image(fig1_path, caption="Figure 1: Architecture of the LexBanglaRAG Retrieval-Augmented Generation Framework", use_container_width=True)
-    st.markdown("""
-    #### 🏗️ ত্রি-স্তর বিশিষ্ট LexBanglaRAG পাইপলাইন:
-    1. **Statutory Context Enrichment (SCE):**
-       প্রতিটি ধারার সাথে তার আইনের নাম, পাসের সন, আইন নম্বর এবং বিষয়ভিত্তিক শিরোনাম প্রিফিক্স আকারে যুক্ত করে টোকেন এমবেডিং সমৃদ্ধ করা হয়।
-    2. **BGE-M3 Dense Retrieval:**
-       ১০২৪ ডাইমেনশনের ডেন্স রিপ্রেজেন্টেশন ব্যবহার করে প্রাকৃতিক ভাষার প্রশ্নের সাথে প্রাসঙ্গিক আইনি ধারার সিনট্যাকটিক ও শব্দার্থিক মিল নির্ণয় করা হয়।
-    3. **Grounding & Abstention Engine:**
-       যদি রিট্রিভাল স্কোর ন্যূনতম থ্রেশহোল্ড অতিক্রম না করে, তবে সিস্টেম ভুল তথ্য তৈরি না করে 'Appropriate Abstention (AA)' বজায় রাখে।
-    
-    #### 🎯 হার্ডওয়্যার দক্ষতা:
-    সম্পূর্ণ ফ্রেমওয়ার্কটি একক ১৬জিবি এনভিডিয়া T4 জিপিউ (Google Colab Free Tier / Kaggle) এ ৪-বিট NF4 কোয়ান্টাইজেশনে সফলভাবে রান করার মতো উপযোগী করে ডিজাইন করা হয়েছে।
+    st.markdown("#### 🏗️ LexBanglaRAG পাইপলাইন")
+    H("""
+    <div class="card"><div class="flow">
+      <div class="step"><b>১ · প্রশ্ন</b>নাগরিকের কথ্য বাংলা প্রশ্ন</div>
+      <div class="step goldc"><b>২ · SCE</b>প্রতিটি ধারার আগে আইন + সন + ধারা নং যুক্ত করে এমবেড করা হয়</div>
+      <div class="step"><b>৩ · BGE-M3 Retrieval</b>dense সার্চে Top-k ধারা</div>
+      <div class="step"><b>৪ · Grounded Prompt</b>প্রমাণ + প্রশ্ন একসাথে LLM-এ</div>
+      <div class="step green"><b>৫ · উত্তর / Abstention</b>Qwen2.5 উত্তর দেয়; প্রমাণ না থাকলে বিরত থাকে</div>
+    </div></div>
+    """)
+
+    st.markdown("#### 🖥️ থিসিস সিস্টেম বনাম এই ডেমো")
+    chk_on = cached_self_check(True)
+    chk_off = cached_self_check(False)
+    if chk_on:
+        demo_ret = (f"BM25 (character 4-gram) + SCE<br><span class='muted'>১৮০ গোল্ড প্রশ্নে পরিমাপ: MRR {chk_on['mrr']:.3f} · "
+                    f"R@1 {chk_on['r1']*100:.1f}% · R@5 {chk_on['r5']*100:.1f}% · R@20 {chk_on['r20']*100:.1f}%</span>")
+    else:
+        demo_ret = "BM25 (character 4-gram) + SCE"
+    H(f"""
+    <div class="card" style="padding:12px">
+    <table class="t">
+      <tr><th style="width:18%"></th><th style="width:41%">থিসিস পাইপলাইন (অফলাইন, Colab/Kaggle T4)</th><th>এই লাইভ ডেমো (ল্যাপটপ)</th></tr>
+      <tr><td><b>Retriever</b></td><td>BGE-M3 dense + SCE<br><span class="muted">MRR {THESIS['retrieval'][-1][1]:.4f} · R@5 {pct(THESIS['recall']['R@5'])}</span></td><td>{demo_ret}</td></tr>
+      <tr><td><b>উত্তর তৈরি</b></td><td>Qwen2.5-14B-Instruct (4-bit NF4) — প্রমাণসহ প্রম্পটে</td><td>ধারার প্রাসঙ্গিক অংশ হুবহু (extractive); রানটাইমে LLM নেই</td></tr>
+      <tr><td><b>Abstention</b></td><td>থিসিসের grounding/abstention নিয়ম</td><td>আওতাবহির্ভূত বিষয়ের কীওয়ার্ড + কম কনফিডেন্স কাট-অফ</td></tr>
+      <tr><td><b>চলে কোথায়</b></td><td>16GB T4 GPU, ইন্টারনেট দরকার</td><td>যেকোনো ল্যাপটপ (CPU), ইন্টারনেট ছাড়াই</td></tr>
+    </table></div>
+    """)
+    if chk_on and chk_off:
+        H(f'<div class="card" style="padding:14px 20px">🔬 <b>SCE-এর প্রভাব (এই ডেমোর retriever-এ, ১৮০ প্রশ্ন):</b> '
+          f'MRR {chk_off["mrr"]:.3f} (SCE বন্ধ) → <b>{chk_on["mrr"]:.3f}</b> (SCE চালু); '
+          f'Recall@5 {chk_off["r5"]*100:.1f}% → <b>{chk_on["r5"]*100:.1f}%</b>। থিসিসের দাবির সাথে একই দিকে — ধারার আগে আইনের মেটাডেটা যুক্ত করলে রিট্রিভাল ভালো হয়।</div>')
+
+    def _ok(b):
+        return '<span class="pill pill-ok">পাওয়া গেছে</span>' if b else '<span class="pill pill-warn">নেই (ঐচ্ছিক)</span>'
+
+    H(f"""
+    <div class="card" style="padding:14px 20px">
+      <div class="sec-title" style="margin-top:0">ঐচ্ছিক ফাইল (থাকলে ডেমো স্বয়ংক্রিয়ভাবে ব্যবহার করে)</div>
+      <span class="status">Data/model_outputs.csv {_ok(bool(eng.model_outputs))}</span>
+      <span class="status">Data/sce_embeddings.npy {_ok(eng.dense_ready)}</span>
+      <div class="muted" style="margin-top:8px">model_outputs.csv থাকলে বেঞ্চমার্ক প্রশ্নে আসল Qwen আউটপুট (RAG ও closed-book) দেখায়। sce_embeddings.npy থাকলে সাইডবারে BGE-M3 dense retriever বেছে নেওয়া যায়।</div>
+    </div>
     """)
